@@ -99,6 +99,7 @@ def main():
                     if (key.lower() not in excluded and key.lower() != "host"
                             and not key.lower().startswith("x-waf-")):
                         connection.putheader(key, value)
+                connection.putheader("Via", self.request_version.removeprefix("HTTP/") + " course-waf")
                 connection.putheader("Content-Length", str(len(body)))
                 connection.endheaders(body)
                 with connection.getresponse() as response:
@@ -108,7 +109,8 @@ def main():
                     for key, value in response.getheaders():
                         if key.lower() not in excluded and not key.lower().startswith("x-waf-"):
                             self.send_header(key, value)
-                    self.send_header("Content-Length", str(len(content)))
+                    if response.status not in (204, 304):
+                        self.send_header("Content-Length", str(len(content)))
                     for key, value in diagnostics.items():
                         self.send_header(key, value)
                     self.end_headers()

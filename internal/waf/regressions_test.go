@@ -103,7 +103,7 @@ func TestGraderRejectsUncaughtOriginRead(t *testing.T) {
 	// Act
 	err := verify(3, launch, t.Logf)
 	// Assert
-	if err == nil || !strings.Contains(err.Error(), "incomplete origin response returns a gateway error") {
+	if err == nil || !strings.Contains(err.Error(), "incomplete origin response returns a gateway error") || !strings.Contains(err.Error(), "expected HTTP 502") || !strings.Contains(err.Error(), "EOF") {
 		t.Fatal("uncaught origin read error passed")
 	}
 }

@@ -1,6 +1,9 @@
 package waf
 
-import "time"
+import (
+	"net/http"
+	"time"
+)
 
 const normPolicy = `"normalization":true,"inspect_headers":["X-Search"]`
 const rules = `"denylist":[{"id":"xss-script","term":"<script"},{"id":"sql-union","term":"union select"}]`
@@ -60,6 +63,10 @@ func stageScenarios(stage int) []scenario {
 	switch stage {
 	case 1:
 		return []scenario{
+			// Health checks never contact even a reachable origin.
+			{Name: "health does not contact a reachable origin", Policy: "{}", Probes: []probe{
+				{Target: "/health", Status: 200}, {Target: "/health", Status: 200},
+			}},
 			{
 				Name:    "health remains available",
 				Offline: true,
@@ -77,7 +84,32 @@ func stageScenarios(stage int) []scenario {
 			},
 		}
 	case 2:
-		scenarios := []scenario{}
+		scenarios := []scenario{
+			// JSON escapes are preserved byte for byte during forwarding.
+			{Name: "proxy preserves JSON escapes", Policy: "{}", Probes: []probe{
+				{Method: "POST", Target: "/articles", Body: `"\u0061"`, Headers: map[string]string{"Content-Type": "application/json"}, Status: 200, Forward: true},
+			}},
+			// A gateway preserves existing Via entries before adding its own.
+			{Name: "proxy appends Via", Policy: "{}", Probes: []probe{
+				{Target: "/via", Status: 200, Forward: true, HeaderValues: map[string][]string{"Via": {"1.0 first", "1.1 second"}}},
+			}},
+			// A complete application error is distinct from a gateway failure.
+			{Name: "complete origin HTTP 500 is relayed", Policy: "{}", OriginStatus: 500, OriginBody: `{"error":"application"}`, Probes: []probe{
+				{Target: "/error", Status: 500, Forward: true},
+			}},
+			// A 204 response cannot carry Content-Length.
+			{Name: "HTTP 204 omits Content-Length", Policy: "{}", OriginStatus: 204, Probes: []probe{
+				{Target: "/empty", Status: 204, Forward: true},
+			}},
+			// A 304 without a known representation length omits Content-Length.
+			{Name: "HTTP 304 omits unknown representation length", Policy: "{}", OriginStatus: 304, Probes: []probe{
+				{Target: "/cached", Headers: map[string]string{"If-None-Match": `"course-v1"`}, Status: 304, Forward: true},
+			}},
+			// A 304 may preserve the length of its corresponding representation.
+			{Name: "HTTP 304 permits origin representation length", Policy: "{}", OriginStatus: 304, OriginHeaders: http.Header{"Content-Length": {"42"}}, Probes: []probe{
+				{Target: "/cached", Headers: map[string]string{"If-None-Match": `"course-v1"`}, Status: 304, Forward: true},
+			}},
+		}
 		for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 			// Each supported method preserves its request body and target.
 			scenarios = append(scenarios, scenario{
@@ -419,6 +451,10 @@ func stageScenarios(stage int) []scenario {
 		return append(scenarios, whitespace)
 	case 7:
 		scenarios := []scenario{
+			// An ML match reports diagnostics and forwards unchanged in log mode.
+			{Name: "ML match in log mode forwards unchanged", Policy: policy(normPolicy, classifier, `"mode":"log"`), Score: 70, Probes: []probe{
+				{Method: "POST", Target: "/articles", Body: "clean article", Status: 200, Forward: true, WantHeaders: map[string]string{"X-WAF-Match": "ml_score", "X-WAF-ML-Score": "70", "X-WAF-Detector-Status": "ok"}},
+			}},
 			// The standalone heuristic cutoff wins when both score cutoffs fire.
 			{Name: "standalone heuristic cutoff precedes ML", Policy: policy(normPolicy, heuristics, classifier), Score: 70, Probes: []probe{
 				{Target: "/search?q=or+1%3D1+--", Status: 403, Rule: "heuristic_score", WantHeaders: map[string]string{"X-WAF-Score": "5", "X-WAF-ML-Score": "70", "X-WAF-Detector-Status": "ok"}, WantSignals: []string{"sql-or", "sql-comment"}},
@@ -552,6 +588,11 @@ func stageScenarios(stage int) []scenario {
 		})
 	case 8:
 		return []scenario{
+			// The selected route's heuristic medium floor replaces the default floor.
+			{Name: "route heuristic medium overrides the default", Policy: policy(normPolicy, heuristics, classifier, decisions), Score: 80, Probes: []probe{
+				{Method: "POST", Target: "/articles", Body: "or 1=1", Status: 200, Forward: true, Absent: []string{"X-WAF-Match"}, WantHeaders: map[string]string{"X-WAF-Score": "3", "X-WAF-ML-Score": "80"}},
+				deny("/search?q=or+1%3D1", "combined_scores"),
+			}},
 			// Outage fallback uses the standalone cutoff even on a tuned route.
 			{Name: "route outage restores standalone heuristics", Policy: policy(normPolicy, heuristics, classifier, decisions), DetectorMode: "error", Probes: []probe{
 				deny("/articles?q=or+1%3D1+--", "heuristic_score"), allow("/articles?q=or+1%3D1"),
@@ -785,6 +826,10 @@ func stageScenarios(stage int) []scenario {
 					},
 				},
 			},
+			// Size rejection does not wait for the final request byte.
+			{Name: "oversized request rejects before the withheld tail", Policy: policy(`"inspection":{"max_body_bytes":4}`, classifier), Probes: []probe{
+				{Method: "POST", Target: "/preview", Body: "123456", Headers: map[string]string{"Content-Type": "text/plain"}, Status: 413, Rule: "body_too_large", WithholdLastByte: true},
+			}},
 		}
 		// Log mode cannot bypass any of the body-validation failure classes.
 		for _, test := range append([]scenario(nil), scenarios...) {
@@ -932,6 +977,10 @@ func stageScenarios(stage int) []scenario {
 					},
 				},
 			},
+			// A decoded empty string inside nested arrays is still inspected.
+			{Name: "nested response JSON strings are inspected", Policy: `{"response":{"max_bytes":128,"deny_patterns":["^$"]}}`, OriginBody: `[[""]]`, Probes: []probe{
+				{Target: "/nested", Status: 403, Rule: "response_leak", Forward: true},
+			}},
 		}
 		// Clean nonstandard JSON is preserved with strict or lenient parsers.
 		for _, constant := range []string{"NaN", "Infinity", "-Infinity"} {
@@ -1080,7 +1129,7 @@ func stageScenarios(stage int) []scenario {
 				},
 			},
 		}
-		for earlier := 2; earlier < len(slugs); earlier++ {
+		for earlier := 1; earlier < len(slugs); earlier++ {
 			finale = append(finale, stageScenarios(earlier)...)
 		}
 		return finale

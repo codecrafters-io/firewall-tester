@@ -89,7 +89,7 @@ func TestWaitHealthCancelsOnProgramExit(t *testing.T) {
 	// Assert
 	select {
 	case err := <-result:
-		if err == nil || err.Error() != "program exited before health checks completed" {
+		if err == nil || err.Error() != "program exited before GET /health returned a complete HTTP 200 response" {
 			t.Fatalf("expected program exit diagnostic, got %v", err)
 		}
 	case <-time.After(time.Second):
@@ -123,5 +123,50 @@ func TestWaitHealthReportsHTTPStatus(t *testing.T) {
 				t.Fatalf("expected status diagnostic %q, got %v", want, err)
 			}
 		})
+	}
+}
+
+// Startup waits for the complete health body, including bytes after the headers.
+func TestWaitHealthWaitsForCompleteBody(t *testing.T) {
+	// Arrange
+	finished := make(chan struct{})
+	startHealthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "2")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		select {
+		case <-time.After(300 * time.Millisecond):
+			close(finished)
+			w.Write([]byte("ok"))
+		case <-r.Context().Done():
+		}
+	})
+	// Act
+	err := waitHealth(make(chan struct{}))
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	default:
+		t.Fatal("startup succeeded before the full health body arrived")
+	}
+}
+
+// Timely health headers do not excuse a body that misses the startup deadline.
+func TestWaitHealthRejectsStalledBody(t *testing.T) {
+	// Arrange
+	startHealthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "2")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	// Act
+	err := waitHealth(make(chan struct{}))
+	// Assert
+	if err == nil || !strings.Contains(err.Error(), "within five seconds") || !strings.Contains(err.Error(), "reading complete GET /health response") {
+		t.Fatalf("expected complete-response timeout diagnostic, got %v", err)
 	}
 }

@@ -27,6 +27,7 @@ func diagnosticProxyLaunch(mutateRequest func(*http.Request), mutateResponse fun
 			Transport: transport,
 			Rewrite: func(request *httputil.ProxyRequest) {
 				request.SetURL(upstream)
+				request.Out.Header.Add("Via", "1.1 test-waf")
 				request.Out.Header.Del("X-WAF-Match")
 				request.Out.Header.Del("X-WAF-Injected")
 				mutateRequest(request.Out)
@@ -55,6 +56,8 @@ func TestForwardingDiagnostics(t *testing.T) {
 		want   string
 	}{
 		{"unchanged", func(r *http.Request) {}, ""},
+		// The firewall may choose to close its own origin connection.
+		{"own Connection close", func(r *http.Request) { r.Close = true }, ""},
 		{"method", func(r *http.Request) { r.Method = "PUT" }, `forwarded request method: expected "POST", got "PUT"`},
 		{"target", func(r *http.Request) { r.URL.RawQuery = "x=changed" }, `forwarded request target: expected "/echo?x=original", got "/echo?x=changed"`},
 		{"body", func(r *http.Request) {
@@ -102,6 +105,8 @@ func TestDenialHeaderDiagnostics(t *testing.T) {
 		want   string
 	}{
 		{"valid", func(h http.Header) {}, ""},
+		{"case-equivalent Content-Type", func(h http.Header) { h.Set("Content-Type", "Application/JSON") }, ""},
+		{"origin cookie", func(h http.Header) { h.Set("Set-Cookie", "origin=secret") }, "origin header Set-Cookie escaped in denial"},
 		{"missing Content-Type", func(h http.Header) { h.Del("Content-Type") }, `denial response header Content-Type: expected "application/json", got ""`},
 		{"wrong Content-Type", func(h http.Header) { h.Set("Content-Type", "text/plain") }, `denial response header Content-Type: expected "application/json", got "text/plain"`},
 		{"missing X-WAF-Match", func(h http.Header) { h.Del("X-WAF-Match") }, `denial response header X-WAF-Match: expected exactly one value "xss-script", got []`},

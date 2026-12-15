@@ -158,6 +158,7 @@ func main() {
 			return
 		}
 		copyHeaders(request.Header, r.Header)
+		request.Header.Add("Via", strings.TrimPrefix(r.Proto, "HTTP/")+" course-waf")
 		response, err := client.Do(request)
 		if err != nil {
 			reject(w, 502, "origin_unavailable", diagnostics)

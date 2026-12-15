@@ -6,6 +6,7 @@ import (
 	testerutils "github.com/codecrafters-io/tester-utils"
 	"github.com/codecrafters-io/tester-utils/test_case_harness"
 	"github.com/codecrafters-io/tester-utils/tester_definition"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -33,7 +34,7 @@ func waitHealth(done <-chan struct{}) error {
 	for ctx.Err() == nil {
 		select {
 		case <-done:
-			return fmt.Errorf("program exited before health checks completed")
+			return fmt.Errorf("program exited before GET /health returned a complete HTTP 200 response")
 		default:
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:8080/health", nil)
@@ -42,11 +43,16 @@ func waitHealth(done <-chan struct{}) error {
 		}
 		response, err := client.Do(request)
 		if err == nil {
+			_, err = io.Copy(io.Discard, response.Body)
 			response.Body.Close()
-			if response.StatusCode != http.StatusOK {
-				return fmt.Errorf("GET /health: expected HTTP 200, got %d", response.StatusCode)
+			if err != nil {
+				err = fmt.Errorf("reading complete GET /health response: %w", err)
+			} else {
+				if response.StatusCode != http.StatusOK {
+					return fmt.Errorf("GET /health: expected HTTP 200, got %d", response.StatusCode)
+				}
+				return nil
 			}
-			return nil
 		}
 		lastErr = err
 		select {
@@ -56,7 +62,7 @@ func waitHealth(done <-chan struct{}) error {
 	}
 	select {
 	case <-done:
-		return fmt.Errorf("program exited before health checks completed")
+		return fmt.Errorf("program exited before GET /health returned a complete HTTP 200 response")
 	default:
 	}
 	return fmt.Errorf("GET /health on port 8080 did not return HTTP 200 within five seconds; last request failed: %w", lastErr)
